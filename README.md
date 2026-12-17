@@ -1,133 +1,112 @@
-# Voice Command API at 4Geeks Academy
+# 🎙️ Voice Command API — Habla con tu Lista de Tareas
 
-<!-- hide -->
+Backend en **FastAPI** para una app de tareas controlada por voz. El usuario habla, el backend transcribe el audio con **Whisper (Groq)**, un **LLM (Groq)** decide qué endpoint llamar y la acción se ejecuta sobre una lista de tareas **en memoria**.
 
-By [@ehiber](https://github.com/ehiber) and [other contributors](https://github.com/4GeeksAcademy/voice-command-api/graphs/contributors) at [4Geeks Academy](https://4geeksacademy.com/)
-
-[![build by developers](https://img.shields.io/badge/build_by-Developers-blue)](https://4geeks.com)
-[![4Geeks Academy](https://img.shields.io/twitter/follow/4geeksacademy?style=social&logo=x)](https://x.com/4geeksacademy)
-
-_Estas instrucciones tambien estan disponibles en [espanol](./README.es.md)._
-
-**Before you start**: Read the [how to start a coding project](https://4geeks.com/lesson/how-to-start-a-project) guide before writing code.
-
-> We need you! These exercises are built and maintained in collaboration with people like you. If you find any bug 🐞 or typo, please contribute and/or report it.
-
-<!-- endhide -->
+> "Añade comprar leche a mi lista" → `POST /tasks {"title": "Comprar leche"}` → la tarea aparece en pantalla.
 
 ---
 
-## 🎯 Your challenge
+## 🧭 Cómo funciona
 
-This repository is the starter template for the **Voice Command API** project.
+```
+🎤 Audio (frontend)
+   │  POST /transcribe  (multipart/form-data)
+   ▼
+1. Whisper (Groq)       audio → "añade comprar leche a mi lista"
+   ▼
+2. LLM (Groq)           texto + tareas actuales → {"endpoint": "/tasks", "method": "POST", "params": {"title": "Comprar leche"}}
+   ▼
+3. Validación           ¿endpoint y método permitidos? ¿JSON con el formato exacto?
+   ▼
+4. Ejecución            se llama a la misma lógica que POST /tasks
+   ▼
+📋 Respuesta            { transcription, instruction, result }
+```
 
-The frontend is already built. It records up to **20 seconds** of audio in the browser, sends that audio to your backend, and shows:
-
-- the transcription returned by the API
-- the final task response returned by the API
-
-Your job is to implement the backend so the full voice-to-action flow works end to end.
-
----
-
-## How the project works
-
-The frontend uses a single public entry point:
-
-- `POST /transcribe`
-
-The frontend does **not** resolve intents with the Web Speech API. It only captures audio (up to 20 seconds), sends the file to `POST /transcribe`, and shows the backend transcription to make debugging easier.
-
-That endpoint must:
-
-1. receive recorded audio from the frontend
-2. transcribe it to text
-3. reuse the same routing logic as `POST /instruction`
-4. execute the corresponding task action in memory
-5. return the transcription, the instruction payload, and the final result
-
-Your backend must also expose:
-
-- `POST /instruction`
-- `GET /tasks`
-- `POST /tasks`
-- `PUT /tasks/{task_id}`
-- `PATCH /tasks/{task_id}`
-- `DELETE /tasks/{task_id}`
-
-Important:
-
-- Use **in-memory storage only**. No database and no files.
-- The frontend is provided and should not be modified as part of the exercise.
-- The backend included in this repository is only a template. You must implement the missing logic.
+**No hay reglas manuales** del tipo `if "añade" in text`: toda la decisión de routing la toma el LLM.
 
 ---
 
-## Repository structure
+## 🔌 Endpoints
 
-```text
-voice-command-api/
-|-- .devcontainer/           # Codespaces setup
-|-- frontend/                # Ready-made frontend
-|   |-- public/
-|   `-- src/
-|-- src/
-|   `-- app/
-|       |-- api/routes/      # /transcribe, /instruction, /tasks
-|       |-- core/            # Settings and config
-|       |-- schemas/         # Request and response contracts
-|       |-- services/        # Your implementation goes here
-|       `-- utils/
-|-- pyproject.toml
-|-- README.md
-`-- README.es.md
+| Método | Ruta | Qué hace | Código OK |
+|---|---|---|---|
+| `GET` | `/tasks` | Lista todas las tareas | 200 |
+| `POST` | `/tasks` | Crea una tarea (`title` obligatorio, `done` opcional, por defecto `false`) | 201 |
+| `PUT` | `/tasks/{task_id}` | Reemplaza la tarea completa (`title` y `done` obligatorios) | 200 |
+| `PATCH` | `/tasks/{task_id}` | Actualiza `title` y/o `done` | 200 |
+| `DELETE` | `/tasks/{task_id}` | Elimina la tarea y devuelve un mensaje de confirmación | 200 |
+| `POST` | `/instruction` | Recibe `{"transcription": "..."}` y devuelve **solo** el JSON de routing (no ejecuta nada) | 200 |
+| `POST` | `/transcribe` | Recibe audio (o JSON con `transcription`), transcribe, enruta, ejecuta y devuelve todo | 200 |
+
+Errores: `404` si la tarea no existe · `422` si faltan datos · `502` si Groq falla o el LLM no devuelve un JSON válido.
+
+Documentación interactiva: **`/docs`** (Swagger).
+
+---
+
+## 🧠 Ingeniería de prompt
+
+El system prompt (`src/app/services/instruction_router.py`) obliga al LLM a responder **solo** con:
+
+```json
+{ "endpoint": "/tasks", "method": "POST", "params": { "title": "Comprar leche" } }
+```
+
+Técnicas usadas para que la respuesta sea **consistente**:
+
+1. **Lista cerrada de llamadas válidas**: las 5 operaciones posibles, con su formato exacto.
+2. **Contexto de las tareas actuales**: el LLM recibe la lista de tareas con sus `id`, así puede resolver frases como *"ya compré la leche"* → `PATCH /tasks/1 {"done": true}`.
+3. **Ejemplos (few-shot)**: una frase de ejemplo por operación, en español y en inglés.
+4. **Regla por defecto**: si la petición no es clara, devuelve `GET /tasks` en lugar de inventar.
+5. **`temperature=0`** y **modo JSON de Groq** (`response_format={"type": "json_object"}`).
+6. **Validación en el backend**: aunque el LLM se equivoque, el backend rechaza endpoints o métodos no permitidos (`502`).
+
+---
+
+## 📁 Estructura
+
+```
+src/app/
+├── main.py                    # App FastAPI + CORS + routers
+├── core/config.py             # Variables de entorno (.env)
+├── schemas/voice.py           # Contratos Pydantic (Task, InstructionPayload...)
+├── api/routes/
+│   ├── tasks.py               # CRUD /tasks
+│   ├── instruction.py         # POST /instruction
+│   └── transcribe.py          # POST /transcribe (flujo completo)
+└── services/
+    ├── task_store.py          # Lista `tasks` en memoria + IDs incrementales
+    ├── instruction_router.py  # System prompt + llamada a Groq + validación
+    ├── speech_to_text.py      # Audio → texto con Whisper
+    └── executor.py            # Ejecuta el JSON de routing sobre las tareas
+tests/test_api.py              # Tests con Groq simulado
+frontend/                      # Interfaz de voz (ya incluida, no modificada)
 ```
 
 ---
 
-## 🌱 How to start the project
+## 🚀 Cómo ejecutarlo
 
-You can open this project in [GitHub Codespaces](https://codespaces.new/4GeeksAcademy/voice-command-api) or clone it locally.
-
-If you use Codespaces, the repository already includes a `.devcontainer` prepared for Python, Node, FastAPI, and Vite.
-
-### Option A: GitHub Codespaces
-
-1. Open the repository in Codespaces.
-2. Wait for the dev container to finish installing dependencies.
-3. Create `.env` from `.env.example`.
-4. Create `frontend/.env` from `frontend/.env.example`.
-5. Run the backend and frontend from the terminal tabs.
-
-### Option B: Local setup
+### 1. Variables de entorno
 
 ```bash
-git clone https://github.com/4GeeksAcademy/voice-command-api
-cd voice-command-api
+cp .env.example .env                    # y pon tu GROQ_API_KEY
+cp frontend/.env.example frontend/.env
 ```
 
-Create your own repository and update the remote:
+> ⚠️ `.env` está en `.gitignore`. **Nunca** subas tu API key al repositorio.
 
-```bash
-git remote set-url origin https://github.com/YOUR_USERNAME/YOUR_REPOSITORY
-```
-
-### Backend setup
-
-Create a `.env` file from `.env.example` and fill in your Groq credentials.
-
-Install dependencies and run the API:
+### 2. Backend
 
 ```bash
 uv sync
 uv run uvicorn src.main:app --reload
 ```
 
-### Frontend setup
+API en `http://127.0.0.1:8000` · Swagger en `http://127.0.0.1:8000/docs`
 
-Create `frontend/.env` from `frontend/.env.example`.
-
-Run the frontend:
+### 3. Frontend (otra terminal)
 
 ```bash
 cd frontend
@@ -135,73 +114,27 @@ npm install
 npm run dev
 ```
 
----
+App en `http://localhost:5173`
 
-## 💻 What you need to do
+### 4. Tests
 
-- [ ] Create a module-level `tasks` list with `id`, `title`, and `done`, using unique incremental IDs.
-- [ ] Implement `GET /tasks`, `POST /tasks`, `PUT /tasks/{task_id}`, `PATCH /tasks/{task_id}`, and `DELETE /tasks/{task_id}` using in-memory state.
-- [ ] Implement `POST /instruction` to receive `{ "transcription": "..." }`, call Groq, and return **only** routing JSON (no task execution):
-
-```json
-{
-  "endpoint": "/tasks",
-  "method": "POST",
-  "params": { "title": "Buy groceries" }
-}
+```bash
+uv add --dev pytest
+uv run pytest -v
 ```
 
-- [ ] Implement `POST /transcribe` to accept `multipart/form-data`, convert audio to text, reuse `/instruction` logic, execute the selected action, and return `transcription`, `instruction`, and `result`.
-- [ ] Do not hardcode intent matching with manual rules such as `if "add" in text`.
-
-⚠️ **IMPORTANT:** The frontend does not resolve intents with Web Speech API. It only captures audio (up to 20 seconds), sends it to `POST /transcribe`, and shows backend transcription to debug STT vs. routing issues.
-
-```json
-{
-  "transcription": "add buy groceries to my list",
-  "instruction": {
-    "endpoint": "/tasks",
-    "method": "POST",
-    "params": {
-      "title": "Buy groceries"
-    }
-  },
-  "result": {
-    "id": 1,
-    "title": "Buy groceries",
-    "done": false
-  }
-}
-```
+Los tests simulan las respuestas de Groq: no necesitan internet ni gastan créditos.
 
 ---
 
-## Debugging tip
+## 🗣️ Frases de prueba
 
-If the transcription shown in the frontend is already wrong, the problem is in the audio capture or speech-to-text step.
+| Dices | Instrucción generada |
+|---|---|
+| "Añade comprar leche a mi lista" | `POST /tasks` `{"title": "Comprar leche"}` |
+| "¿Qué tengo pendiente?" | `GET /tasks` |
+| "Ya compré la leche" | `PATCH /tasks/1` `{"done": true}` |
+| "Cambia comprar leche por comprar pan" | `PATCH /tasks/1` `{"title": "Comprar pan"}` |
+| "Borra la tarea de la leche" | `DELETE /tasks/1` |
 
-If the transcription is correct but the action is wrong, the problem is in `/instruction`.
-
----
-
-## ✅ What we will evaluate
-
-- [ ] `POST /transcribe` accepts audio, transcribes it, and reuses `/instruction` routing logic.
-- [ ] `POST /instruction` receives plain text and returns only routing JSON (no action execution).
-- [ ] `GET /tasks`, `POST /tasks`, `PUT /tasks/{task_id}`, `PATCH /tasks/{task_id}`, and `DELETE /tasks/{task_id}` work correctly with in-memory state.
-- [ ] The frontend displays the transcription returned by the backend to help distinguish STT errors from routing errors.
-
----
-
-## 📦 How to submit this project
-
-1. Push your solution to your GitHub repository.
-2. Make sure backend and frontend are included and runnable locally.
-3. Share the repository URL and a short video/GIF showing:
-   - audio recording (20 seconds max),
-   - transcription visible in the frontend,
-   - correct task action execution.
-
----
-
-This and many other projects are built by students as part of the [Coding Bootcamps](https://4geeksacademy.com/) at 4Geeks Academy. Learn more about the [Full-Stack Software Developer](https://4geeksacademy.com/en/career-programs/full-stack), [Data Science & Machine Learning](https://4geeksacademy.com/en/career-programs/data-science-ml), [Cybersecurity](https://4geeksacademy.com/en/career-programs/cybersecurity), and [AI Engineering](https://4geeksacademy.com/en/career-programs/ai-engineering) programs.
+> Las tareas viven en memoria: se borran al reiniciar el servidor (comportamiento esperado).
